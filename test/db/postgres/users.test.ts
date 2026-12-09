@@ -84,7 +84,17 @@ describe('PostgreSQL - Users', async () => {
     it('lower-cases username on deleteUser', async () => {
       mockQuery.mockResolvedValue({ rowCount: 1, rows: [] });
       await deleteUser('Alice');
-      expect(mockQuery.mock.calls[0][1]).toEqual(['alice']);
+      expect(mockQuery.mock.calls[0][1]).toEqual(['alice', expect.any(String)]);
+      expect(mockQuery.mock.calls[1][1]).toEqual(['alice']);
+    });
+
+    it('removes repo grants for the username before deleting the user row', async () => {
+      mockQuery.mockResolvedValue({ rowCount: 1, rows: [] });
+      await deleteUser('Alice');
+      expect(mockQuery).toHaveBeenCalledTimes(2);
+      expect(mockQuery.mock.calls[0][0]).toMatch(/DELETE FROM repo_users WHERE username = \$1/);
+      expect(mockQuery.mock.calls[0][0]).toMatch(/UPDATE repos SET last_modified/);
+      expect(mockQuery.mock.calls[1][0]).toMatch(/DELETE FROM users WHERE username = \$1/);
     });
   });
 

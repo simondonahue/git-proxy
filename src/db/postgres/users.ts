@@ -137,7 +137,15 @@ export const createUser = async (user: User): Promise<void> => {
 };
 
 export const deleteUser = async (username: string): Promise<void> => {
-  await query(`DELETE FROM users WHERE username = $1`, [username.toLowerCase()]);
+  const name = username.toLowerCase();
+  await withTransaction(async (client) => {
+    await client.query(
+      `WITH removed AS (DELETE FROM repo_users WHERE username = $1 RETURNING repo_id)
+       UPDATE repos SET last_modified = $2 WHERE _id IN (SELECT repo_id FROM removed)`,
+      [name, new Date().toISOString()],
+    );
+    await client.query(`DELETE FROM users WHERE username = $1`, [name]);
+  });
 };
 
 /**

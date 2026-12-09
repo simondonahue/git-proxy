@@ -18,6 +18,7 @@ import { OptionalId, Document, ObjectId } from 'mongodb';
 import { toClass, scmIdentityField, normaliseScmLogin } from '../helper';
 import { User, UserQuery, PublicKeyRecord } from '../types';
 import { connect } from './helper';
+import { removeUserFromAllRepos } from './repo';
 import _ from 'lodash';
 import { DuplicateSSHKeyError } from '../../errors/DatabaseErrors';
 const collectionName = 'users';
@@ -74,6 +75,7 @@ export const getUsers = async function (query: Partial<UserQuery> = {}): Promise
 };
 
 export const deleteUser = async function (username: string): Promise<void> {
+  await removeUserFromAllRepos(username);
   const collection = await connect(collectionName);
   await collection.deleteOne({ username: username.toLowerCase() });
 };

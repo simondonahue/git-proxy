@@ -116,6 +116,19 @@ export const removeUserCanAuthorise = async (_id: string, user: string): Promise
   );
 };
 
+export const removeUserFromAllRepos = async (user: string): Promise<void> => {
+  user = user.toLowerCase();
+  const collection = await connect<Pick<Repo, 'users' | 'lastModified'>>(collectionName);
+  await collection.updateMany(
+    { 'users.canPush': user },
+    { $pull: { 'users.canPush': user }, $set: { lastModified: new Date().toISOString() } },
+  );
+  await collection.updateMany(
+    { 'users.canAuthorise': user },
+    { $pull: { 'users.canAuthorise': user }, $set: { lastModified: new Date().toISOString() } },
+  );
+};
+
 export const deleteRepo = async (_id: string): Promise<void> => {
   const collection = await connect(collectionName);
   await collection.deleteMany({ _id: new ObjectId(_id) });
