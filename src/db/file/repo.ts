@@ -258,6 +258,32 @@ export const removeUserCanPush = async (_id: string, user: string): Promise<void
   });
 };
 
+const pullUserFromRole = (user: string, role: 'canPush' | 'canAuthorise'): Promise<void> => {
+  const field = `users.${role}`;
+  return new Promise<void>((resolve, reject) => {
+    db.update(
+      { [field]: user },
+      { $pull: { [field]: user }, $set: { lastModified: new Date().toISOString() } },
+      { multi: true, upsert: false },
+      (err) => {
+        // ignore for code coverage as neDB rarely returns errors even for an invalid query
+        /* istanbul ignore if */
+        if (err) {
+          reject(err);
+        } else {
+          resolve();
+        }
+      },
+    );
+  });
+};
+
+export const removeUserFromAllRepos = async (user: string): Promise<void> => {
+  user = user.toLowerCase();
+  await pullUserFromRole(user, 'canPush');
+  await pullUserFromRole(user, 'canAuthorise');
+};
+
 export const deleteRepo = async (_id: string): Promise<void> => {
   return new Promise<void>((resolve, reject) => {
     db.remove({ _id: _id }, (err) => {

@@ -21,6 +21,7 @@ import { User, UserQuery, PublicKeyRecord } from '../types';
 import { normaliseScmLogin, scmIdentityField } from '../helper';
 import { DuplicateSSHKeyError, UserNotFoundError } from '../../errors/DatabaseErrors';
 import { handleErrorAndLog } from '../../utils/errors';
+import { removeUserFromAllRepos } from './repo';
 
 const COMPACTION_INTERVAL = 1000 * 60 * 60 * 24; // once per day
 
@@ -148,7 +149,8 @@ export const createUser = function (user: User): Promise<void> {
   });
 };
 
-export const deleteUser = (username: string): Promise<void> => {
+export const deleteUser = async (username: string): Promise<void> => {
+  await removeUserFromAllRepos(username);
   return new Promise<void>((resolve, reject) => {
     db.remove({ username: username.toLowerCase() }, (err) => {
       // ignore for code coverage as neDB rarely returns errors even for an invalid query

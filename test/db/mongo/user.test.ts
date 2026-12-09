@@ -25,12 +25,14 @@ const mockProject = vi.fn();
 const mockInsertOne = vi.fn();
 const mockUpdateOne = vi.fn();
 const mockDeleteOne = vi.fn();
+const mockUpdateMany = vi.fn();
 
 const mockConnect = vi.fn(() => ({
   findOne: mockFindOne,
   find: mockFind,
   insertOne: mockInsertOne,
   updateOne: mockUpdateOne,
+  updateMany: mockUpdateMany,
   deleteOne: mockDeleteOne,
 }));
 
@@ -349,6 +351,26 @@ describe('MongoDB User', async () => {
       await deleteUser('UPPERCASE');
 
       expect(mockDeleteOne).toHaveBeenCalledWith({ username: 'uppercase' });
+    });
+
+    it('should remove the username from repo grants before deleting the user', async () => {
+      mockUpdateMany.mockResolvedValue({ modifiedCount: 1 });
+      mockDeleteOne.mockResolvedValue({ deletedCount: 1 });
+
+      await deleteUser('Alice');
+
+      expect(mockConnect).toHaveBeenCalledWith('repos');
+      expect(mockUpdateMany).toHaveBeenCalledWith(
+        { 'users.canPush': 'alice' },
+        { $pull: { 'users.canPush': 'alice' }, $set: { lastModified: expect.any(String) } },
+      );
+      expect(mockUpdateMany).toHaveBeenCalledWith(
+        { 'users.canAuthorise': 'alice' },
+        { $pull: { 'users.canAuthorise': 'alice' }, $set: { lastModified: expect.any(String) } },
+      );
+      expect(mockUpdateMany.mock.invocationCallOrder[1]).toBeLessThan(
+        mockDeleteOne.mock.invocationCallOrder[0],
+      );
     });
   });
 
