@@ -85,12 +85,32 @@ export const defineDeleteUserGrantsContract = (name: string, sink: GrantSink): v
 
     afterEach(cleanup);
 
-    it('removes the deleted username from push and authorise grants on every repo', async () => {
+    it('removes the deleted username from push and authorise grants', async () => {
       await sink.deleteUser('alice');
 
       const shared = await sink.getRepoById(sharedRepoId);
       expect(shared?.users.canPush).not.toContain('alice');
       expect(shared?.users.canAuthorise).not.toContain('alice');
+    });
+
+    it('removes the deleted username from every repo that granted it', async () => {
+      await sink.addUserCanPush(otherRepoId, 'alice');
+      await sink.addUserCanAuthorise(otherRepoId, 'alice');
+      for (const repoId of [sharedRepoId, otherRepoId]) {
+        const repo = await sink.getRepoById(repoId);
+        expect(repo?.users.canPush).toContain('alice');
+        expect(repo?.users.canAuthorise).toContain('alice');
+      }
+
+      await sink.deleteUser('alice');
+
+      for (const repoId of [sharedRepoId, otherRepoId]) {
+        const repo = await sink.getRepoById(repoId);
+        expect(repo?.users.canPush).not.toContain('alice');
+        expect(repo?.users.canAuthorise).not.toContain('alice');
+        expect(repo?.users.canPush).toContain('bob');
+        expect(repo?.users.canAuthorise).toContain('bob');
+      }
     });
 
     it('matches the deleted username case-insensitively', async () => {
