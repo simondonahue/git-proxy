@@ -285,6 +285,11 @@ export const removeUserFromAllRepos = async (client: PoolClient, user: string): 
 /**
  * Move every grant held by `from` to `to`, collapsing any grant `to` already
  * holds. Takes the caller's transaction client so the rename is atomic.
+ *
+ * The move is a single statement: only the rows it deletes are re-added under
+ * the new name. Under READ COMMITTED a separate copy and delete would each take
+ * their own snapshot, so a grant committed between them would be deleted
+ * without ever being copied.
  */
 export const renameUserInAllRepos = async (
   client: PoolClient,
@@ -294,15 +299,16 @@ export const renameUserInAllRepos = async (
   from = from.toLowerCase();
   to = to.toLowerCase();
   if (from === to) return;
-  await client.query(
-    `INSERT INTO repo_users (repo_id, username, role)
-     SELECT repo_id, $2, role FROM repo_users WHERE username = $1
-     ON CONFLICT DO NOTHING`,
-    [from, to],
-  );
   const result = await client.query<{ repo_id: string }>(
-    `DELETE FROM repo_users WHERE username = $1 RETURNING repo_id`,
-    [from],
+    `WITH moved AS (
+       DELETE FROM repo_users WHERE username = $1 RETURNING repo_id, role
+     ), added AS (
+       INSERT INTO repo_users (repo_id, username, role)
+       SELECT repo_id, $2, role FROM moved
+       ON CONFLICT DO NOTHING
+     )
+     SELECT repo_id FROM moved`,
+    [from, to],
   );
   await touchRepos(
     client,

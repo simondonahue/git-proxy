@@ -260,9 +260,8 @@ describe('PostgreSQL - Users', async () => {
       mockQuery
         .mockResolvedValueOnce({ rowCount: 1, rows: [{ username: 'alice' }] })
         .mockResolvedValueOnce({ rowCount: 1, rows: [] })
-        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
         .mockResolvedValueOnce({ rowCount: 1, rows: [{ repo_id: 'r1' }] })
-        .mockResolvedValue({ rowCount: 1, rows: [] });
+        .mockResolvedValue({ rowCount: 0, rows: [] });
 
       await updateUser({ _id: 'u1', username: 'Alicia' });
 
@@ -272,29 +271,26 @@ describe('PostgreSQL - Users', async () => {
       expect(sql[0]).toBe('SELECT username FROM users WHERE _id = $1 FOR UPDATE');
       expect(sql[1]).toBe('UPDATE users SET username = $1 WHERE _id = $2');
       expect(mockQuery.mock.calls[1][1]).toEqual(['alicia', 'u1']);
+      // The old-name rows are deleted and re-added under the new name in one
+      // statement, so no grant can be deleted without also being moved.
       expect(sql[2]).toBe(
-        'INSERT INTO repo_users (repo_id, username, role) SELECT repo_id, $2, role FROM repo_users WHERE username = $1 ON CONFLICT DO NOTHING',
+        'WITH moved AS ( DELETE FROM repo_users WHERE username = $1 RETURNING repo_id, role ), added AS ( INSERT INTO repo_users (repo_id, username, role) SELECT repo_id, $2, role FROM moved ON CONFLICT DO NOTHING ) SELECT repo_id FROM moved',
       );
       expect(mockQuery.mock.calls[2][1]).toEqual(['alice', 'alicia']);
-      expect(sql[3]).toBe('DELETE FROM repo_users WHERE username = $1 RETURNING repo_id');
-      expect(mockQuery.mock.calls[3][1]).toEqual(['alice']);
-      expect(sql[4]).toBe('UPDATE repos SET last_modified = $2 WHERE _id = ANY($1::uuid[])');
-      expect(mockQuery).toHaveBeenCalledTimes(7);
+      expect(sql[3]).toBe('UPDATE repos SET last_modified = $2 WHERE _id = ANY($1::uuid[])');
+      expect(mockQuery).toHaveBeenCalledTimes(5);
       // After the rename commits, a second transaction moves any old-name grant
       // that was committed concurrently.
       const move = [sql[2], ['alice', 'alicia']];
-      const removeOld = [sql[3], ['alice']];
       expect(timeline()).toEqual([
         'BEGIN',
         [sql[0], ['u1']],
         [sql[1], ['alicia', 'u1']],
         move,
-        removeOld,
-        [sql[4], [['r1'], expect.any(String)]],
+        [sql[3], [['r1'], expect.any(String)]],
         'COMMIT',
         'BEGIN',
         move,
-        removeOld,
         'COMMIT',
       ]);
     });
