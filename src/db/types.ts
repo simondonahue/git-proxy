@@ -208,7 +208,19 @@ export interface Sink {
   findUserBySSHKey: (sshKey: string) => Promise<User | null>;
   getUsers: (query?: Partial<UserQuery>) => Promise<User[]>;
   createUser: (user: User) => Promise<void>;
+  /**
+   * Delete a user by case-insensitive username. The lowercased name is first
+   * removed from canPush and canAuthorise on every repo, so a later account
+   * that reuses the name inherits nothing. Idempotent; other users' grants are
+   * unchanged.
+   */
   deleteUser: (username: string) => Promise<void>;
+  /**
+   * Merge the supplied fields onto a user matched by `_id`, or by username
+   * (upserting) when no `_id` is given. When an `_id` match changes the
+   * username, the user's repo grants move to the new lowercased name without
+   * duplicates, and a new name already held by another user is rejected.
+   */
   updateUser: (user: Partial<User>) => Promise<void>;
   addPublicKey: (username: string, publicKey: PublicKeyRecord) => Promise<void>;
   removePublicKey: (username: string, fingerprint: string) => Promise<void>;

@@ -682,6 +682,24 @@ describe('Database clients', () => {
       allowed = await db.canUserApproveRejectPush(TEST_PUSH.id, TEST_USER.username);
       expect(allowed).toBe(false);
     });
+
+    it('should not let a re-created account with a deleted username inherit its rights', async () => {
+      const repo = await ensureRepoExists();
+      await ensureUserExists();
+      await db.writeAudit(TEST_PUSH);
+      await db.addUserCanPush(repo._id, TEST_USER.username);
+      await db.addUserCanAuthorise(repo._id, TEST_USER.username);
+      expect(await db.isUserPushAllowed(TEST_REPO.url, TEST_USER.username)).toBe(true);
+      expect(await db.canUserApproveRejectPush(TEST_PUSH.id, TEST_USER.username)).toBe(true);
+      expect(await db.canUserCancelPush(TEST_PUSH.id, TEST_USER.username)).toBe(true);
+
+      await db.deleteUser(TEST_USER.username.toUpperCase());
+      await ensureUserExists();
+
+      expect(await db.isUserPushAllowed(TEST_REPO.url, TEST_USER.username)).toBe(false);
+      expect(await db.canUserApproveRejectPush(TEST_PUSH.id, TEST_USER.username)).toBe(false);
+      expect(await db.canUserCancelPush(TEST_PUSH.id, TEST_USER.username)).toBe(false);
+    });
   });
 
   it('should be able to check if a user can approve/reject push including .git within the repo name', async () => {

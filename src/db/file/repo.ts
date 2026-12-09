@@ -271,3 +271,49 @@ export const deleteRepo = async (_id: string): Promise<void> => {
     });
   });
 };
+
+const replaceUserInRole = (usernames: string[], from: string, to: string | null): string[] => {
+  const kept = usernames.filter((x) => x !== from);
+  if (to !== null && usernames.includes(from) && !kept.includes(to)) kept.push(to);
+  return kept;
+};
+
+// Rewrites `from` in both roles on every repo that grants it: removed when `to`
+// is null, otherwise replaced by `to` without duplicating an existing grant.
+const rewriteUserGrants = async (from: string, to: string | null): Promise<void> => {
+  const repos = await getRepos();
+  for (const repo of repos) {
+    const canPush = repo.users?.canPush ?? [];
+    const canAuthorise = repo.users?.canAuthorise ?? [];
+    if (!canPush.includes(from) && !canAuthorise.includes(from)) {
+      continue;
+    }
+    const modifier = {
+      $set: {
+        'users.canPush': replaceUserInRole(canPush, from, to),
+        'users.canAuthorise': replaceUserInRole(canAuthorise, from, to),
+        lastModified: new Date().toISOString(),
+      },
+    };
+    await new Promise<void>((resolve, reject) => {
+      db.update({ _id: repo._id }, modifier, { multi: false, upsert: false }, (err) => {
+        /* istanbul ignore if */
+        if (err) {
+          reject(err);
+        } else {
+          resolve();
+        }
+      });
+    });
+  }
+};
+
+export const removeUserFromAllRepos = (user: string): Promise<void> =>
+  rewriteUserGrants(user.toLowerCase(), null);
+
+export const renameUserInAllRepos = async (from: string, to: string): Promise<void> => {
+  from = from.toLowerCase();
+  to = to.toLowerCase();
+  if (from === to) return;
+  await rewriteUserGrants(from, to);
+};

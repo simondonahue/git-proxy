@@ -20,6 +20,7 @@ import { User, UserQuery, PublicKeyRecord } from '../types';
 import { connect } from './helper';
 import _ from 'lodash';
 import { DuplicateSSHKeyError } from '../../errors/DatabaseErrors';
+import { removeUserFromAllRepos, renameUserInAllRepos } from './repo';
 const collectionName = 'users';
 
 export const findUser = async function (username: string): Promise<User | null> {
@@ -74,8 +75,12 @@ export const getUsers = async function (query: Partial<UserQuery> = {}): Promise
 };
 
 export const deleteUser = async function (username: string): Promise<void> {
+  const name = username.toLowerCase();
+  // Grants are keyed by username, so they are removed before the account; a
+  // failure partway leaves the account in place and the delete can be retried.
+  await removeUserFromAllRepos(name);
   const collection = await connect(collectionName);
-  await collection.deleteOne({ username: username.toLowerCase() });
+  await collection.deleteOne({ username: name });
 };
 
 export const createUser = async function (user: User): Promise<void> {
@@ -99,7 +104,27 @@ export const updateUser = async (user: Partial<User>): Promise<void> => {
   const filter = _id ? { _id: new ObjectId(_id) } : { username: user.username };
   const options = { upsert: true };
   const collection = await connect(collectionName);
+
+  // A username change by _id is a rename: the account is renamed first (so a
+  // clash with another user's name fails before any grant moves), then its
+  // repo grants follow it to the new name.
+  let previousUsername: string | undefined;
+  if (_id && user.username) {
+    const existing = await collection.findOne({ _id: new ObjectId(_id) });
+    if (existing && existing.username !== user.username) {
+      const clash = await collection.findOne({ username: { $eq: user.username } });
+      if (clash && clash._id.toString() !== _id.toString()) {
+        throw new Error(`user ${user.username} already exists`);
+      }
+      previousUsername = existing.username;
+    }
+  }
+
   await collection.updateOne(filter, { $set: userWithoutId }, options);
+
+  if (previousUsername && user.username) {
+    await renameUserInAllRepos(previousUsername, user.username);
+  }
 };
 
 export const addPublicKey = async (username: string, publicKey: PublicKeyRecord): Promise<void> => {

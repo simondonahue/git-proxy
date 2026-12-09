@@ -257,3 +257,55 @@ export const deleteRepo = async (_id: string): Promise<void> => {
   // repo_users rows are removed by the ON DELETE CASCADE foreign key.
   await query(`DELETE FROM repos WHERE _id = $1`, [_id]);
 };
+
+const touchRepos = async (client: PoolClient, repoIds: string[]): Promise<void> => {
+  const unique = [...new Set(repoIds)];
+  if (unique.length === 0) return;
+  await client.query(`UPDATE repos SET last_modified = $2 WHERE _id = ANY($1::uuid[])`, [
+    unique,
+    new Date().toISOString(),
+  ]);
+};
+
+/**
+ * Remove a username from both roles on every repo. Takes the caller's
+ * transaction client so the grants and the user row change together.
+ */
+export const removeUserFromAllRepos = async (client: PoolClient, user: string): Promise<void> => {
+  const result = await client.query<{ repo_id: string }>(
+    `DELETE FROM repo_users WHERE username = $1 RETURNING repo_id`,
+    [user.toLowerCase()],
+  );
+  await touchRepos(
+    client,
+    result.rows.map((row) => row.repo_id),
+  );
+};
+
+/**
+ * Move every grant held by `from` to `to`, collapsing any grant `to` already
+ * holds. Takes the caller's transaction client so the rename is atomic.
+ */
+export const renameUserInAllRepos = async (
+  client: PoolClient,
+  from: string,
+  to: string,
+): Promise<void> => {
+  from = from.toLowerCase();
+  to = to.toLowerCase();
+  if (from === to) return;
+  await client.query(
+    `INSERT INTO repo_users (repo_id, username, role)
+     SELECT repo_id, $2, role FROM repo_users WHERE username = $1
+     ON CONFLICT DO NOTHING`,
+    [from, to],
+  );
+  const result = await client.query<{ repo_id: string }>(
+    `DELETE FROM repo_users WHERE username = $1 RETURNING repo_id`,
+    [from],
+  );
+  await touchRepos(
+    client,
+    result.rows.map((row) => row.repo_id),
+  );
+};

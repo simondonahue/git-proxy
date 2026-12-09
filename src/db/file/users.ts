@@ -21,6 +21,7 @@ import { User, UserQuery, PublicKeyRecord } from '../types';
 import { normaliseScmLogin, scmIdentityField } from '../helper';
 import { DuplicateSSHKeyError, UserNotFoundError } from '../../errors/DatabaseErrors';
 import { handleErrorAndLog } from '../../utils/errors';
+import { removeUserFromAllRepos, renameUserInAllRepos } from './repo';
 
 const COMPACTION_INTERVAL = 1000 * 60 * 60 * 24; // once per day
 
@@ -148,9 +149,13 @@ export const createUser = function (user: User): Promise<void> {
   });
 };
 
-export const deleteUser = (username: string): Promise<void> => {
+export const deleteUser = async (username: string): Promise<void> => {
+  const name = username.toLowerCase();
+  // Grants are keyed by username, so they are removed before the account; a
+  // failure partway leaves the account in place and the delete can be retried.
+  await removeUserFromAllRepos(name);
   return new Promise<void>((resolve, reject) => {
-    db.remove({ username: username.toLowerCase() }, (err) => {
+    db.remove({ username: name }, (err) => {
       // ignore for code coverage as neDB rarely returns errors even for an invalid query
       /* istanbul ignore if */
       if (err) {
@@ -162,7 +167,43 @@ export const deleteUser = (username: string): Promise<void> => {
   });
 };
 
-export const updateUser = (user: Partial<User>): Promise<void> => {
+const findUserById = (_id: string): Promise<User | null> => {
+  return new Promise<User | null>((resolve, reject) => {
+    db.findOne({ _id }, (err: Error | null, doc: User) => {
+      /* istanbul ignore if */
+      if (err) {
+        reject(err);
+      } else {
+        resolve(doc ?? null);
+      }
+    });
+  });
+};
+
+// Rename an existing user (matched by _id) and move their repo grants to the
+// new username. The account is renamed first so a clash with another user's
+// name fails before any grant moves.
+const renameUser = async (existing: User, user: Partial<User>): Promise<void> => {
+  const newUsername = user.username as string;
+  const clash = await findUser(newUsername);
+  if (clash && clash._id !== existing._id) {
+    throw new Error(`user ${newUsername} already exists`);
+  }
+  const { _id, ...fields } = user;
+  await new Promise<void>((resolve, reject) => {
+    db.update({ _id }, { $set: fields }, { multi: false, upsert: false }, (err) => {
+      /* istanbul ignore if */
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    });
+  });
+  await renameUserInAllRepos(existing.username, newUsername);
+};
+
+export const updateUser = async (user: Partial<User>): Promise<void> => {
   if (user.username) {
     user.username = user.username.toLowerCase();
   }
@@ -170,7 +211,14 @@ export const updateUser = (user: Partial<User>): Promise<void> => {
     user.email = user.email.toLowerCase();
   }
 
-  return new Promise((resolve, reject) => {
+  if (user._id && user.username) {
+    const existing = await findUserById(user._id);
+    if (existing && existing.username !== user.username) {
+      return renameUser(existing, user);
+    }
+  }
+
+  return new Promise<void>((resolve, reject) => {
     // The mongo db adaptor adds fields to existing documents, where this adaptor replaces the document
     //   hence, retrieve and merge documents to avoid dropping fields (such as the gitaccount)
     let existingUser;

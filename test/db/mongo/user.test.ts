@@ -25,12 +25,14 @@ const mockProject = vi.fn();
 const mockInsertOne = vi.fn();
 const mockUpdateOne = vi.fn();
 const mockDeleteOne = vi.fn();
+const mockUpdateMany = vi.fn();
 
 const mockConnect = vi.fn(() => ({
   findOne: mockFindOne,
   find: mockFind,
   insertOne: mockInsertOne,
   updateOne: mockUpdateOne,
+  updateMany: mockUpdateMany,
   deleteOne: mockDeleteOne,
 }));
 
@@ -350,6 +352,35 @@ describe('MongoDB User', async () => {
 
       expect(mockDeleteOne).toHaveBeenCalledWith({ username: 'uppercase' });
     });
+
+    it('should remove the lowercased username from both roles on every repo before deleting', async () => {
+      mockUpdateMany.mockResolvedValue({ modifiedCount: 2 });
+      mockDeleteOne.mockResolvedValue({ deletedCount: 1 });
+
+      await deleteUser('Alice');
+
+      expect(mockConnect).toHaveBeenCalledWith('repos');
+      expect(mockUpdateMany).toHaveBeenCalledTimes(1);
+      expect(mockUpdateMany).toHaveBeenCalledWith(
+        {
+          $or: [{ 'users.canPush': { $eq: 'alice' } }, { 'users.canAuthorise': { $eq: 'alice' } }],
+        },
+        {
+          $pull: { 'users.canPush': 'alice', 'users.canAuthorise': 'alice' },
+          $set: { lastModified: expect.any(String) },
+        },
+      );
+      expect(mockUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        mockDeleteOne.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('should not delete the user when removing their grants fails', async () => {
+      mockUpdateMany.mockRejectedValueOnce(new Error('repos unavailable'));
+
+      await expect(deleteUser('alice')).rejects.toThrow('repos unavailable');
+      expect(mockDeleteOne).not.toHaveBeenCalled();
+    });
   });
 
   describe('createUser', () => {
@@ -386,6 +417,66 @@ describe('MongoDB User', async () => {
 
       expect(newUser.username).toBe('uppercase');
       expect(newUser.email).toBe('uppercase@example.com');
+    });
+  });
+
+  describe('updateUser rename', () => {
+    const id = '507f1f77bcf86cd799439011';
+
+    it('should move repo grants to the new username after renaming the user', async () => {
+      mockFindOne
+        .mockResolvedValueOnce({ _id: new ObjectId(id), username: 'alice' })
+        .mockResolvedValueOnce(null);
+      mockUpdateOne.mockResolvedValue({ modifiedCount: 1 });
+      mockUpdateMany.mockResolvedValue({ modifiedCount: 1 });
+
+      await updateUser({ _id: id, username: 'Alicia' });
+
+      expect(mockUpdateOne).toHaveBeenCalledWith(
+        { _id: new ObjectId(id) },
+        { $set: { username: 'alicia' } },
+        { upsert: true },
+      );
+      expect(mockUpdateMany.mock.calls).toEqual([
+        [
+          { 'users.canPush': { $eq: 'alice' } },
+          { $addToSet: { 'users.canPush': 'alicia' }, $set: { lastModified: expect.any(String) } },
+        ],
+        [{ 'users.canPush': { $eq: 'alice' } }, { $pull: { 'users.canPush': 'alice' } }],
+        [
+          { 'users.canAuthorise': { $eq: 'alice' } },
+          {
+            $addToSet: { 'users.canAuthorise': 'alicia' },
+            $set: { lastModified: expect.any(String) },
+          },
+        ],
+        [{ 'users.canAuthorise': { $eq: 'alice' } }, { $pull: { 'users.canAuthorise': 'alice' } }],
+      ]);
+      expect(mockUpdateOne.mock.invocationCallOrder[0]).toBeLessThan(
+        mockUpdateMany.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('should not touch repo grants when the username is unchanged', async () => {
+      mockFindOne.mockResolvedValueOnce({ _id: new ObjectId(id), username: 'alice' });
+      mockUpdateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      await updateUser({ _id: id, username: 'ALICE', email: 'alice@example.com' });
+
+      expect(mockUpdateOne).toHaveBeenCalledTimes(1);
+      expect(mockUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('should reject a rename onto another user and move no grants', async () => {
+      mockFindOne
+        .mockResolvedValueOnce({ _id: new ObjectId(id), username: 'alice' })
+        .mockResolvedValueOnce({ _id: new ObjectId('507f1f77bcf86cd799439022'), username: 'bob' });
+
+      await expect(updateUser({ _id: id, username: 'bob' })).rejects.toThrow(
+        'user bob already exists',
+      );
+      expect(mockUpdateOne).not.toHaveBeenCalled();
+      expect(mockUpdateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -448,6 +539,10 @@ describe('MongoDB User', async () => {
         username: 'testuser',
         email: 'test@example.com',
       };
+      mockFindOne.mockResolvedValueOnce({
+        _id: new ObjectId('507f1f77bcf86cd799439011'),
+        username: 'testuser',
+      });
 
       mockUpdateOne.mockResolvedValue({ modifiedCount: 1 });
 

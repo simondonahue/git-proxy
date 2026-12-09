@@ -180,6 +180,77 @@ describe('PostgreSQL - Users', async () => {
     });
   });
 
+  describe('grant cleanup on delete', () => {
+    it('removes the user from repo_users and deletes the row in one transaction', async () => {
+      mockQuery
+        .mockResolvedValueOnce({ rowCount: 2, rows: [{ repo_id: 'r1' }, { repo_id: 'r1' }] })
+        .mockResolvedValue({ rowCount: 1, rows: [] });
+
+      await deleteUser('Alice');
+
+      const statements = mockQuery.mock.calls.map(([sql, params]) => [
+        (sql as string).replace(/\s+/g, ' ').trim(),
+        params,
+      ]);
+      expect(statements).toEqual([
+        ['DELETE FROM repo_users WHERE username = $1 RETURNING repo_id', ['alice']],
+        [
+          'UPDATE repos SET last_modified = $2 WHERE _id = ANY($1::uuid[])',
+          [['r1'], expect.any(String)],
+        ],
+        ['DELETE FROM users WHERE username = $1', ['alice']],
+      ]);
+    });
+
+    it('skips the repo timestamp bump when the user held no grants', async () => {
+      mockQuery.mockResolvedValue({ rowCount: 0, rows: [] });
+
+      await deleteUser('nobody');
+
+      expect(mockQuery).toHaveBeenCalledTimes(2);
+      expect(mockQuery.mock.calls[1][0]).toBe('DELETE FROM users WHERE username = $1');
+    });
+  });
+
+  describe('grant move on rename', () => {
+    it('renames the user and moves their grants in one transaction', async () => {
+      mockQuery
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ username: 'alice' }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ repo_id: 'r1' }] })
+        .mockResolvedValue({ rowCount: 1, rows: [] });
+
+      await updateUser({ _id: 'u1', username: 'Alicia' });
+
+      const sql = mockQuery.mock.calls.map(([text]) =>
+        (text as string).replace(/\s+/g, ' ').trim(),
+      );
+      expect(sql[0]).toBe('SELECT username FROM users WHERE _id = $1 FOR UPDATE');
+      expect(sql[1]).toBe('UPDATE users SET username = $1 WHERE _id = $2');
+      expect(mockQuery.mock.calls[1][1]).toEqual(['alicia', 'u1']);
+      expect(sql[2]).toBe(
+        'INSERT INTO repo_users (repo_id, username, role) SELECT repo_id, $2, role FROM repo_users WHERE username = $1 ON CONFLICT DO NOTHING',
+      );
+      expect(mockQuery.mock.calls[2][1]).toEqual(['alice', 'alicia']);
+      expect(sql[3]).toBe('DELETE FROM repo_users WHERE username = $1 RETURNING repo_id');
+      expect(mockQuery.mock.calls[3][1]).toEqual(['alice']);
+      expect(sql[4]).toBe('UPDATE repos SET last_modified = $2 WHERE _id = ANY($1::uuid[])');
+      expect(mockQuery).toHaveBeenCalledTimes(5);
+    });
+
+    it('leaves repo grants alone when the username is unchanged', async () => {
+      mockQuery
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ username: 'alice' }] })
+        .mockResolvedValue({ rowCount: 1, rows: [] });
+
+      await updateUser({ _id: 'u1', username: 'ALICE', title: 'Engineer' });
+
+      expect(mockQuery).toHaveBeenCalledTimes(2);
+      expect(mockQuery.mock.calls[1][0]).toContain('UPDATE users SET');
+    });
+  });
+
   describe('updateUser', () => {
     it('writes SCM identities and an explicit false password-change flag', async () => {
       mockQuery.mockResolvedValue({ rowCount: 1, rows: [] });

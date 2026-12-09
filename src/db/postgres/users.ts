@@ -19,6 +19,7 @@ import type { PublicKeyRecord, ScmIdentities, UserQuery } from '../types';
 import { normaliseScmLogin, scmIdentityField } from '../helper';
 import { DuplicateSSHKeyError } from '../../errors/DatabaseErrors';
 import { query, withTransaction } from './helper';
+import { removeUserFromAllRepos, renameUserInAllRepos } from './repo';
 
 interface UserRow {
   _id: string;
@@ -137,7 +138,13 @@ export const createUser = async (user: User): Promise<void> => {
 };
 
 export const deleteUser = async (username: string): Promise<void> => {
-  await query(`DELETE FROM users WHERE username = $1`, [username.toLowerCase()]);
+  const name = username.toLowerCase();
+  // Grants are keyed by username, so they go in the same transaction as the
+  // account: a re-created account with this name must not inherit them.
+  await withTransaction(async (client) => {
+    await removeUserFromAllRepos(client, name);
+    await client.query(`DELETE FROM users WHERE username = $1`, [name]);
+  });
 };
 
 /**
@@ -180,7 +187,25 @@ export const updateUser = async (user: Partial<User>): Promise<void> => {
   if (user._id) {
     const sets = columns.map((column, i) => `${column} = $${i + 1}`);
     values.push(user._id);
-    await query(`UPDATE users SET ${sets.join(', ')} WHERE _id = $${values.length}`, values);
+    const updateSql = `UPDATE users SET ${sets.join(', ')} WHERE _id = $${values.length}`;
+    if (username === undefined) {
+      await query(updateSql, values);
+      return;
+    }
+    // The username may change, which is a rename: the row and its repo grants
+    // move together in one transaction, and the unique username constraint
+    // rejects a clash before any grant moves.
+    await withTransaction(async (client) => {
+      const previous = await client.query<{ username: string }>(
+        `SELECT username FROM users WHERE _id = $1 FOR UPDATE`,
+        [user._id],
+      );
+      await client.query(updateSql, values);
+      const previousUsername = previous.rows[0]?.username;
+      if (previousUsername && previousUsername !== username) {
+        await renameUserInAllRepos(client, previousUsername, username);
+      }
+    });
     return;
   }
 

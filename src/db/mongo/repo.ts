@@ -120,3 +120,32 @@ export const deleteRepo = async (_id: string): Promise<void> => {
   const collection = await connect(collectionName);
   await collection.deleteMany({ _id: new ObjectId(_id) });
 };
+
+export const removeUserFromAllRepos = async (user: string): Promise<void> => {
+  user = user.toLowerCase();
+  const collection = await connect(collectionName);
+  const update: Record<string, unknown> = {
+    $pull: { 'users.canPush': user, 'users.canAuthorise': user },
+    $set: { lastModified: new Date().toISOString() },
+  };
+  await collection.updateMany(
+    { $or: [{ 'users.canPush': { $eq: user } }, { 'users.canAuthorise': { $eq: user } }] },
+    update,
+  );
+};
+
+export const renameUserInAllRepos = async (from: string, to: string): Promise<void> => {
+  from = from.toLowerCase();
+  to = to.toLowerCase();
+  if (from === to) return;
+  const collection = await connect(collectionName);
+  const lastModified = new Date().toISOString();
+  // $addToSet and $pull cannot target the same field in one update, so each
+  // role is moved in two steps: add the new name, then drop the old one.
+  for (const field of ['users.canPush', 'users.canAuthorise']) {
+    const add: Record<string, unknown> = { $addToSet: { [field]: to }, $set: { lastModified } };
+    const pull: Record<string, unknown> = { $pull: { [field]: from } };
+    await collection.updateMany({ [field]: { $eq: from } }, add);
+    await collection.updateMany({ [field]: { $eq: from } }, pull);
+  }
+};
