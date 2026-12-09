@@ -103,15 +103,48 @@ export const migrate = async (
     summary.users.imported++;
   }
 
+  // Grants are bare usernames. Only grants for users that exist in the
+  // destination are copied: the orphaned-grant cleanup migration may already be
+  // recorded there, so orphans copied now would never be removed.
+  const userExists = new Map<string, boolean>();
+  const existingOnly = async (usernames: string[] = []): Promise<string[]> => {
+    const kept: string[] = [];
+    for (const username of usernames) {
+      const name = username.toLowerCase();
+      if (!userExists.has(name)) {
+        userExists.set(name, (await destination.findUser(name)) !== null);
+      }
+      if (userExists.get(name)) {
+        kept.push(username);
+      }
+    }
+    return kept;
+  };
+
   const repos = await source.getRepos();
   log(`Migrating ${repos.length} repo(s)...`);
+  let droppedGrants = 0;
   for (const repo of repos) {
     if (await destination.getRepoByUrl(repo.url)) {
       summary.repos.skipped++;
       continue;
     }
-    await destination.createRepo(repo);
+    let toCreate = repo;
+    if (repo.users) {
+      const canPush = await existingOnly(repo.users.canPush);
+      const canAuthorise = await existingOnly(repo.users.canAuthorise);
+      droppedGrants +=
+        (repo.users.canPush?.length ?? 0) -
+        canPush.length +
+        (repo.users.canAuthorise?.length ?? 0) -
+        canAuthorise.length;
+      toCreate = { ...repo, users: { canPush, canAuthorise } };
+    }
+    await destination.createRepo(toCreate);
     summary.repos.imported++;
+  }
+  if (droppedGrants > 0) {
+    log(`  Dropped ${droppedGrants} repo grant(s) for users that do not exist`);
   }
 
   const batchSize = options.pushBatchSize ?? DEFAULT_PUSH_BATCH_SIZE;

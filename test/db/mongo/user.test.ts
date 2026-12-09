@@ -353,15 +353,14 @@ describe('MongoDB User', async () => {
       expect(mockDeleteOne).toHaveBeenCalledWith({ username: 'uppercase' });
     });
 
-    it('should remove the lowercased username from both roles on every repo before deleting', async () => {
+    it('should remove the lowercased username from both roles on every repo before and after deleting', async () => {
       mockUpdateMany.mockResolvedValue({ modifiedCount: 2 });
       mockDeleteOne.mockResolvedValue({ deletedCount: 1 });
 
       await deleteUser('Alice');
 
       expect(mockConnect).toHaveBeenCalledWith('repos');
-      expect(mockUpdateMany).toHaveBeenCalledTimes(1);
-      expect(mockUpdateMany).toHaveBeenCalledWith(
+      const sweep = [
         {
           $or: [{ 'users.canPush': { $eq: 'alice' } }, { 'users.canAuthorise': { $eq: 'alice' } }],
         },
@@ -369,9 +368,15 @@ describe('MongoDB User', async () => {
           $pull: { 'users.canPush': 'alice', 'users.canAuthorise': 'alice' },
           $set: { lastModified: expect.any(String) },
         },
-      );
+      ];
+      // The second sweep catches a grant written after the first one, while the
+      // account still existed.
+      expect(mockUpdateMany.mock.calls).toEqual([sweep, sweep]);
       expect(mockUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(
         mockDeleteOne.mock.invocationCallOrder[0],
+      );
+      expect(mockDeleteOne.mock.invocationCallOrder[0]).toBeLessThan(
+        mockUpdateMany.mock.invocationCallOrder[1],
       );
     });
 

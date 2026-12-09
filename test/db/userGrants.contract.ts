@@ -16,6 +16,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { removeOrphanedRepoGrants } from '../../src/db/migrations/removeOrphanedRepoGrants';
+import { grantRepoRoleToUser } from '../../src/db/userGrants';
 import { Repo, User } from '../../src/db/types';
 import type { Sink } from '../../src/db/types';
 
@@ -44,10 +45,41 @@ const GHOST = 'grants-ghost';
 const USERNAMES = [ALICE, BOB, ALICIA, GHOST];
 const URLS = ['https://example.com/grants/one.git', 'https://example.com/grants/two.git'];
 
-const newUser = (username: string): User =>
-  new User(username, 'hashed-password', {}, `${username}@example.com`, false, null);
+const newUser = (username: string, email = `${username}@example.com`): User =>
+  new User(username, 'hashed-password', {}, email, false, null);
 
 type Grants = { canPush: string[]; canAuthorise: string[] };
+
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+};
+
+/**
+ * A sink whose grant writes stop after the user check until `release` is
+ * resolved, so another operation can run between the check and the write.
+ */
+const pausedBeforeGrantWrite = (sink: GrantsSink) => {
+  const reached = deferred();
+  const release = deferred();
+  const pause =
+    (write: (repoId: string, user: string) => Promise<void>) =>
+    async (repoId: string, user: string) => {
+      reached.resolve();
+      await release.promise;
+      return write(repoId, user);
+    };
+  return {
+    reached: reached.promise,
+    release: release.resolve,
+    sink: {
+      ...sink,
+      addUserCanPush: pause(sink.addUserCanPush),
+      addUserCanAuthorise: pause(sink.addUserCanAuthorise),
+    },
+  };
+};
 
 /**
  * Shared scenarios for repo grants when a user is deleted or renamed, and for
@@ -162,6 +194,62 @@ export const defineUserGrantsContract = (name: string, sink: GrantsSink): void =
 
       expect(await sink.findUser(ALICE)).not.toBeNull();
       expect(await allGrants()).toEqual(before);
+    });
+
+    it('grants a role only to an existing user', async () => {
+      const [one] = repoIds;
+      await sink.createUser(newUser(ALICE));
+
+      expect(await grantRepoRoleToUser(sink, one, ALICE.toUpperCase(), 'canPush')).toBe(true);
+      expect(await grantRepoRoleToUser(sink, one, ALICE, 'canAuthorise')).toBe(true);
+      expect(await grantRepoRoleToUser(sink, one, GHOST, 'canPush')).toBe(false);
+      expect(await grantRepoRoleToUser(sink, one, GHOST, 'canAuthorise')).toBe(false);
+
+      expect(await grantsOf(one)).toEqual({ canPush: [ALICE], canAuthorise: [ALICE] });
+    });
+
+    it('leaves no grant when the user is deleted between the user check and the grant write', async () => {
+      const [one, two] = repoIds;
+      await sink.createUser(newUser(ALICE));
+      await sink.createUser(newUser(BOB));
+      await sink.addUserCanPush(two, BOB);
+
+      for (const role of ['canPush', 'canAuthorise'] as const) {
+        const paused = pausedBeforeGrantWrite(sink);
+        const granting = grantRepoRoleToUser(paused.sink, one, ALICE, role);
+        await paused.reached;
+        await sink.deleteUser(ALICE);
+        paused.release();
+        expect(await granting).toBe(false);
+        await sink.createUser(newUser(ALICE));
+      }
+
+      // The re-created account inherits nothing; other users are untouched.
+      expect(await allGrants()).toEqual([
+        { canPush: [], canAuthorise: [] },
+        { canPush: [BOB], canAuthorise: [] },
+      ]);
+    });
+
+    it('leaves no grant on the old name when the user is renamed between the user check and the grant write', async () => {
+      const [one] = repoIds;
+      await sink.createUser(newUser(ALICE));
+      await sink.addUserCanAuthorise(one, ALICE);
+      const alice = await sink.findUser(ALICE);
+
+      const paused = pausedBeforeGrantWrite(sink);
+      const granting = grantRepoRoleToUser(paused.sink, one, ALICE, 'canPush');
+      await paused.reached;
+      await sink.updateUser({ _id: alice?._id, username: ALICIA });
+      paused.release();
+      expect(await granting).toBe(false);
+
+      // An account later created with the old name inherits nothing.
+      await sink.createUser(newUser(ALICE, 'grants-alice-new@example.com'));
+      expect(await allGrants()).toEqual([
+        { canPush: [], canAuthorise: [ALICIA] },
+        { canPush: [], canAuthorise: [] },
+      ]);
     });
 
     it('removes only orphaned grants in the one-time cleanup, and a re-run changes nothing', async () => {

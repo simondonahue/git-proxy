@@ -230,6 +230,39 @@ describe('add new repo', () => {
     expect(repo.users.canPush.length).toBe(2);
   });
 
+  it('adds push and authorise users only through the existing-user grant check', async () => {
+    await ensureTestRepoExists();
+    const guarded = vi.spyOn(db, 'addRepoRoleForExistingUser').mockResolvedValue(false);
+    const addPush = vi.spyOn(db, 'addUserCanPush');
+    const addAuthorise = vi.spyOn(db, 'addUserCanAuthorise');
+
+    try {
+      const push = await request(app)
+        .patch(`/api/v1/repo/${repoIds[0]}/user/push`)
+        .set('Cookie', `${cookie}`)
+        .send({ username: 'U1' });
+      const authorise = await request(app)
+        .patch(`/api/v1/repo/${repoIds[0]}/user/authorise`)
+        .set('Cookie', `${cookie}`)
+        .send({ username: 'u1' });
+
+      // A user deleted or renamed while the grant is written is reported as
+      // missing, and the routes never write a grant without the check.
+      expect(push.status).toBe(400);
+      expect(authorise.status).toBe(400);
+      expect(guarded.mock.calls).toEqual([
+        [repoIds[0], 'u1', 'canPush'],
+        [repoIds[0], 'u1', 'canAuthorise'],
+      ]);
+      expect(addPush).not.toHaveBeenCalled();
+      expect(addAuthorise).not.toHaveBeenCalled();
+    } finally {
+      guarded.mockRestore();
+      addPush.mockRestore();
+      addAuthorise.mockRestore();
+    }
+  });
+
   it('delete user u2 from push', async () => {
     await ensureTestRepoExists();
 

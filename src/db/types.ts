@@ -210,9 +210,10 @@ export interface Sink {
   createUser: (user: User) => Promise<void>;
   /**
    * Delete a user by case-insensitive username. The lowercased name is first
-   * removed from canPush and canAuthorise on every repo, so a later account
-   * that reuses the name inherits nothing. Idempotent; other users' grants are
-   * unchanged.
+   * removed from canPush and canAuthorise on every repo, and removed again once
+   * the account is gone (catching a grant written concurrently), so a later
+   * account that reuses the name inherits nothing. Idempotent; other users'
+   * grants are unchanged.
    */
   deleteUser: (username: string) => Promise<void>;
   /**

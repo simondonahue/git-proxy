@@ -145,6 +145,10 @@ export const deleteUser = async (username: string): Promise<void> => {
     await removeUserFromAllRepos(client, name);
     await client.query(`DELETE FROM users WHERE username = $1`, [name]);
   });
+  // A grant committed concurrently, after the account was checked but outside
+  // this transaction's view, is removed by a second sweep once the delete is
+  // committed.
+  await withTransaction((client) => removeUserFromAllRepos(client, name));
 };
 
 /**
@@ -195,17 +199,24 @@ export const updateUser = async (user: Partial<User>): Promise<void> => {
     // The username may change, which is a rename: the row and its repo grants
     // move together in one transaction, and the unique username constraint
     // rejects a clash before any grant moves.
-    await withTransaction(async (client) => {
+    const previousUsername = await withTransaction(async (client) => {
       const previous = await client.query<{ username: string }>(
         `SELECT username FROM users WHERE _id = $1 FOR UPDATE`,
         [user._id],
       );
       await client.query(updateSql, values);
-      const previousUsername = previous.rows[0]?.username;
-      if (previousUsername && previousUsername !== username) {
-        await renameUserInAllRepos(client, previousUsername, username);
+      const name = previous.rows[0]?.username;
+      if (name && name !== username) {
+        await renameUserInAllRepos(client, name, username);
+        return name;
       }
+      return undefined;
     });
+    // A grant to the old name committed concurrently, outside the rename
+    // transaction's view, is moved by a second pass once the rename is committed.
+    if (previousUsername) {
+      await withTransaction((client) => renameUserInAllRepos(client, previousUsername, username));
+    }
     return;
   }
 

@@ -81,6 +81,9 @@ export const deleteUser = async function (username: string): Promise<void> {
   await removeUserFromAllRepos(name);
   const collection = await connect(collectionName);
   await collection.deleteOne({ username: name });
+  // A grant written while the account still existed may have landed after the
+  // first sweep; sweep again now that the account is gone.
+  await removeUserFromAllRepos(name);
 };
 
 export const createUser = async function (user: User): Promise<void> {

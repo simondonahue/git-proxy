@@ -191,12 +191,48 @@ describe('PostgreSQL - migrate', () => {
       users: { canPush: ['alice'], canAuthorise: ['bob'] },
     });
     const source = makeSource({ getRepos: vi.fn().mockResolvedValue([seeded]) });
-    const destination = makeDestination();
+    const destination = makeDestination({
+      findUser: vi.fn(async (name: string) =>
+        ['alice', 'bob'].includes(name) ? ({} as User) : null,
+      ),
+    });
 
     await migrate(source, destination as never);
 
     expect(destination.createRepo).toHaveBeenCalledWith(
       expect.objectContaining({ users: { canPush: ['alice'], canAuthorise: ['bob'] } }),
     );
+  });
+
+  it('copies only grants for users that exist in the destination, case-insensitively', async () => {
+    const seeded = [
+      Object.assign(repo('https://x/a.git'), {
+        users: { canPush: ['Alice', 'ghost', 'bob'], canAuthorise: ['GHOST', 'carol'] },
+      }),
+      Object.assign(repo('https://x/b.git'), {
+        users: { canPush: ['ghost'], canAuthorise: ['alice'] },
+      }),
+    ];
+    const known = ['alice', 'bob'];
+    const destination = makeDestination({
+      findUser: vi.fn(async (name: string) => (known.includes(name) ? ({} as User) : null)),
+    });
+    const source = makeSource({
+      // carol is in the source but matched an existing destination user by
+      // email under another name, so no destination user holds her name.
+      getUsers: vi.fn().mockResolvedValue([user('carol', 'carol@x.com')]),
+      getRepos: vi.fn().mockResolvedValue(seeded),
+    });
+    vi.mocked(destination.findUserByEmail).mockResolvedValue({} as User);
+    const log = vi.fn();
+
+    const summary = await migrate(source, destination as never, { log });
+
+    expect(summary.repos).toEqual({ imported: 2, skipped: 0 });
+    expect(vi.mocked(destination.createRepo).mock.calls.map(([created]) => created.users)).toEqual([
+      { canPush: ['Alice', 'bob'], canAuthorise: [] },
+      { canPush: [], canAuthorise: ['alice'] },
+    ]);
+    expect(log).toHaveBeenCalledWith('  Dropped 4 repo grant(s) for users that do not exist');
   });
 });

@@ -45,7 +45,8 @@ const seedFsBackend = async (scmIdentities?: Record<string, string>) => {
     project: 'mig',
     name: 'mig-repo',
     url: 'https://example.com/mig/repo.git',
-    users: { canPush: ['mig-alice'], canAuthorise: [] },
+    // mig-ghost matches no user, so the migration must not copy the grant.
+    users: { canPush: ['mig-alice'], canAuthorise: ['mig-ghost'] },
   });
   await new Datastore({ filename: path.join(dir, 'pushes.db'), autoload: true }).insertAsync({
     id: 'mig-push-1',
@@ -84,6 +85,7 @@ describe.runIf(shouldRunPostgresTests)('PostgreSQL Data Migration Integration Te
 
     const repo = await postgres.getRepoByUrl('https://example.com/mig/repo.git');
     expect(repo?.users.canPush).toEqual(['mig-alice']);
+    expect(repo?.users.canAuthorise).toEqual([]);
 
     const push = await postgres.getPush('mig-push-1');
     expect(push?.id).toBe('mig-push-1');

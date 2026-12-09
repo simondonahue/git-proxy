@@ -26,6 +26,7 @@ import {
   UserQuery,
   emptyRepoActivityTabCounts,
   ScmIdentities,
+  UserRole,
 } from './types';
 import * as bcrypt from 'bcryptjs';
 import * as config from '../config';
@@ -44,6 +45,7 @@ import { attachRepoActivityTabCounts } from './repoActivityMerge';
 import { collectUserProfileEmailVariants } from './userProfilePushQuery';
 import { activityPrimaryStatusFromFlags } from '../activity/activityPrimaryStatus';
 import { normaliseScmLogin } from './helper';
+import { grantRepoRoleToUser } from './userGrants';
 
 let _sink: Sink | null = null;
 
@@ -251,6 +253,15 @@ export const addUserCanPush = (_id: string, user: string): Promise<void> =>
   start().addUserCanPush(_id, user);
 export const addUserCanAuthorise = (_id: string, user: string): Promise<void> =>
   start().addUserCanAuthorise(_id, user);
+/**
+ * Grant a repo role only while the user exists. Resolves false, leaving no
+ * grant, when the user is missing or is deleted or renamed during the grant.
+ */
+export const addRepoRoleForExistingUser = (
+  _id: string,
+  user: string,
+  role: UserRole,
+): Promise<boolean> => grantRepoRoleToUser(start(), _id, user, role);
 export const removeUserCanPush = (_id: string, user: string): Promise<void> =>
   start().removeUserCanPush(_id, user);
 export const removeUserCanAuthorise = (_id: string, user: string): Promise<void> =>

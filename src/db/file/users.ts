@@ -154,7 +154,7 @@ export const deleteUser = async (username: string): Promise<void> => {
   // Grants are keyed by username, so they are removed before the account; a
   // failure partway leaves the account in place and the delete can be retried.
   await removeUserFromAllRepos(name);
-  return new Promise<void>((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     db.remove({ username: name }, (err) => {
       // ignore for code coverage as neDB rarely returns errors even for an invalid query
       /* istanbul ignore if */
@@ -165,6 +165,9 @@ export const deleteUser = async (username: string): Promise<void> => {
       }
     });
   });
+  // A grant written while the account still existed may have landed after the
+  // first sweep; sweep again now that the account is gone.
+  await removeUserFromAllRepos(name);
 };
 
 const findUserById = (_id: string): Promise<User | null> => {

@@ -49,8 +49,16 @@ describe('Repo dateCreated / lastModified (#1486)', () => {
     expect(inserted[0].dateCreated).toBe(result.dateCreated);
   });
 
+  // Grant changes are $addToSet/$pull updates, so these run against the
+  // in-memory datastore and read the stored document back.
+  const storeRepo = (repo: Repo): Promise<void> =>
+    new Promise((resolve, reject) =>
+      repoModule.db.insert(repo, (err: Error | null) => (err ? reject(err) : resolve())),
+    );
+
   it('addUserCanPush bumps lastModified but leaves dateCreated unchanged', async () => {
-    const existing: Repo = {
+    await repoModule.deleteRepo('abc');
+    await storeRepo({
       project: 'finos',
       name: 'sample',
       url: 'https://github.com/finos/sample.git',
@@ -58,20 +66,11 @@ describe('Repo dateCreated / lastModified (#1486)', () => {
       dateCreated: '2020-01-01T00:00:00.000Z',
       lastModified: '2020-01-01T00:00:00.000Z',
       _id: 'abc',
-    };
-
-    vi.spyOn(repoModule.db, 'findOne').mockImplementation((_: unknown, cb: any) =>
-      cb(null, { ...existing }),
-    );
-    let updatedDoc: Repo | null = null;
-    vi.spyOn(repoModule.db, 'update').mockImplementation(
-      (_q: unknown, doc: any, _o: unknown, cb: any) => {
-        updatedDoc = doc;
-        cb(null, 1);
-      },
-    );
+    });
 
     await repoModule.addUserCanPush('abc', 'alice');
+    const updatedDoc = await repoModule.getRepoById('abc');
+    await repoModule.deleteRepo('abc');
 
     expect(updatedDoc!.dateCreated).toBe('2020-01-01T00:00:00.000Z');
     expect(updatedDoc!.lastModified).not.toBe('2020-01-01T00:00:00.000Z');
@@ -82,7 +81,8 @@ describe('Repo dateCreated / lastModified (#1486)', () => {
   });
 
   it('removeUserCanAuthorise bumps lastModified but leaves dateCreated unchanged', async () => {
-    const existing: Repo = {
+    await repoModule.deleteRepo('abc');
+    await storeRepo({
       project: 'finos',
       name: 'sample',
       url: 'https://github.com/finos/sample.git',
@@ -90,20 +90,11 @@ describe('Repo dateCreated / lastModified (#1486)', () => {
       dateCreated: '2020-01-01T00:00:00.000Z',
       lastModified: '2020-01-01T00:00:00.000Z',
       _id: 'abc',
-    };
-
-    vi.spyOn(repoModule.db, 'findOne').mockImplementation((_: unknown, cb: any) =>
-      cb(null, { ...existing }),
-    );
-    let updatedDoc: Repo | null = null;
-    vi.spyOn(repoModule.db, 'update').mockImplementation(
-      (_q: unknown, doc: any, _o: unknown, cb: any) => {
-        updatedDoc = doc;
-        cb(null, 1);
-      },
-    );
+    });
 
     await repoModule.removeUserCanAuthorise('abc', 'bob');
+    const updatedDoc = await repoModule.getRepoById('abc');
+    await repoModule.deleteRepo('abc');
 
     expect(updatedDoc!.dateCreated).toBe('2020-01-01T00:00:00.000Z');
     expect(updatedDoc!.lastModified).not.toBe('2020-01-01T00:00:00.000Z');

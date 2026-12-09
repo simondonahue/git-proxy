@@ -151,27 +151,18 @@ export const updateRepo = async (repo: Partial<Repo>): Promise<void> => {
   });
 };
 
-export const addUserCanPush = async (_id: string, user: string): Promise<void> => {
-  user = user.toLowerCase();
-  const repo = await getRepoById(_id);
-  if (!repo) {
-    throw new Error('Repo not found');
-  }
-
-  if (repo.users?.canPush.includes(user)) {
-    return;
-  }
-  repo.users?.canPush.push(user);
-  repo.lastModified = new Date().toISOString();
-
-  const options = { multi: false, upsert: false };
-
+// Grants change through $addToSet/$pull on the stored document rather than by
+// writing back a copy read earlier, so a concurrent grant change (such as a
+// user delete removing its grants) is never overwritten by stale arrays.
+const updateRepoGrants = (_id: string, modifier: Record<string, unknown>): Promise<void> => {
   return new Promise<void>((resolve, reject) => {
-    db.update({ _id: _id }, repo, options, (err) => {
+    db.update({ _id: _id }, modifier, { multi: false, upsert: false }, (err, numAffected) => {
       // ignore for code coverage as neDB rarely returns errors even for an invalid query
       /* istanbul ignore if */
       if (err) {
         reject(err);
+      } else if (numAffected === 0) {
+        reject(new Error('Repo not found'));
       } else {
         resolve();
       }
@@ -179,84 +170,29 @@ export const addUserCanPush = async (_id: string, user: string): Promise<void> =
   });
 };
 
-export const addUserCanAuthorise = async (_id: string, user: string): Promise<void> => {
-  user = user.toLowerCase();
-  const repo = await getRepoById(_id);
-  if (!repo) {
-    throw new Error('Repo not found');
-  }
-
-  if (repo.users.canAuthorise.includes(user)) {
-    return;
-  }
-
-  repo.users.canAuthorise.push(user);
-  repo.lastModified = new Date().toISOString();
-
-  const options = { multi: false, upsert: false };
-
-  return new Promise((resolve, reject) => {
-    db.update({ _id: _id }, repo, options, (err) => {
-      // ignore for code coverage as neDB rarely returns errors even for an invalid query
-      /* istanbul ignore if */
-      if (err) {
-        reject(err);
-      } else {
-        resolve();
-      }
-    });
+export const addUserCanPush = (_id: string, user: string): Promise<void> =>
+  updateRepoGrants(_id, {
+    $addToSet: { 'users.canPush': user.toLowerCase() },
+    $set: { lastModified: new Date().toISOString() },
   });
-};
 
-export const removeUserCanAuthorise = async (_id: string, user: string): Promise<void> => {
-  user = user.toLowerCase();
-  const repo = await getRepoById(_id);
-  if (!repo) {
-    throw new Error('Repo not found');
-  }
-
-  repo.users.canAuthorise = repo.users.canAuthorise.filter((x: string) => x != user);
-  repo.lastModified = new Date().toISOString();
-
-  const options = { multi: false, upsert: false };
-
-  return new Promise<void>((resolve, reject) => {
-    db.update({ _id: _id }, repo, options, (err) => {
-      // ignore for code coverage as neDB rarely returns errors even for an invalid query
-      /* istanbul ignore if */
-      if (err) {
-        reject(err);
-      } else {
-        resolve();
-      }
-    });
+export const addUserCanAuthorise = (_id: string, user: string): Promise<void> =>
+  updateRepoGrants(_id, {
+    $addToSet: { 'users.canAuthorise': user.toLowerCase() },
+    $set: { lastModified: new Date().toISOString() },
   });
-};
 
-export const removeUserCanPush = async (_id: string, user: string): Promise<void> => {
-  user = user.toLowerCase();
-  const repo = await getRepoById(_id);
-  if (!repo) {
-    throw new Error('Repo not found');
-  }
-
-  repo.users.canPush = repo.users.canPush.filter((x) => x != user);
-  repo.lastModified = new Date().toISOString();
-
-  const options = { multi: false, upsert: false };
-
-  return new Promise<void>((resolve, reject) => {
-    db.update({ _id: _id }, repo, options, (err) => {
-      // ignore for code coverage as neDB rarely returns errors even for an invalid query
-      /* istanbul ignore if */
-      if (err) {
-        reject(err);
-      } else {
-        resolve();
-      }
-    });
+export const removeUserCanAuthorise = (_id: string, user: string): Promise<void> =>
+  updateRepoGrants(_id, {
+    $pull: { 'users.canAuthorise': user.toLowerCase() },
+    $set: { lastModified: new Date().toISOString() },
   });
-};
+
+export const removeUserCanPush = (_id: string, user: string): Promise<void> =>
+  updateRepoGrants(_id, {
+    $pull: { 'users.canPush': user.toLowerCase() },
+    $set: { lastModified: new Date().toISOString() },
+  });
 
 export const deleteRepo = async (_id: string): Promise<void> => {
   return new Promise<void>((resolve, reject) => {
@@ -272,29 +208,26 @@ export const deleteRepo = async (_id: string): Promise<void> => {
   });
 };
 
-const replaceUserInRole = (usernames: string[], from: string, to: string | null): string[] => {
-  const kept = usernames.filter((x) => x !== from);
-  if (to !== null && usernames.includes(from) && !kept.includes(to)) kept.push(to);
-  return kept;
-};
-
 // Rewrites `from` in both roles on every repo that grants it: removed when `to`
 // is null, otherwise replaced by `to` without duplicating an existing grant.
+// Each repo changes in one $pull/$addToSet update, so concurrent grant changes
+// to the same repo are kept.
 const rewriteUserGrants = async (from: string, to: string | null): Promise<void> => {
   const repos = await getRepos();
   for (const repo of repos) {
-    const canPush = repo.users?.canPush ?? [];
-    const canAuthorise = repo.users?.canAuthorise ?? [];
-    if (!canPush.includes(from) && !canAuthorise.includes(from)) {
+    const fields = (['canPush', 'canAuthorise'] as const)
+      .filter((role) => (repo.users?.[role] ?? []).includes(from))
+      .map((role) => `users.${role}`);
+    if (fields.length === 0) {
       continue;
     }
-    const modifier = {
-      $set: {
-        'users.canPush': replaceUserInRole(canPush, from, to),
-        'users.canAuthorise': replaceUserInRole(canAuthorise, from, to),
-        lastModified: new Date().toISOString(),
-      },
+    const modifier: Record<string, unknown> = {
+      $pull: Object.fromEntries(fields.map((field) => [field, from])),
+      $set: { lastModified: new Date().toISOString() },
     };
+    if (to !== null) {
+      modifier.$addToSet = Object.fromEntries(fields.map((field) => [field, to]));
+    }
     await new Promise<void>((resolve, reject) => {
       db.update({ _id: repo._id }, modifier, { multi: false, upsert: false }, (err) => {
         /* istanbul ignore if */

@@ -17,15 +17,39 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 const mockQuery = vi.fn();
+// Records where each transaction begins and commits, so tests can tell which
+// statements share a transaction.
+const mockTransactionBoundary = vi.fn();
 
 vi.mock('../../../src/db/postgres/helper', () => ({
   query: mockQuery,
   // Runs the callback with a client whose query records into the same mock,
   // so tests assert the statement sequence; transactional semantics themselves
   // are covered by the withTransaction tests in helper.test.ts.
-  withTransaction: (fn: (client: { query: typeof mockQuery }) => Promise<unknown>) =>
-    fn({ query: mockQuery }),
+  withTransaction: async (fn: (client: { query: typeof mockQuery }) => Promise<unknown>) => {
+    mockTransactionBoundary('BEGIN');
+    const result = await fn({ query: mockQuery });
+    mockTransactionBoundary('COMMIT');
+    return result;
+  },
 }));
+
+const normaliseSql = (sql: unknown) => (sql as string).replace(/\s+/g, ' ').trim();
+
+/** Statements and transaction boundaries in the order they happened. */
+const timeline = (): unknown[] =>
+  [
+    ...mockQuery.mock.calls.map(([sql, params], i) => ({
+      order: mockQuery.mock.invocationCallOrder[i],
+      entry: [normaliseSql(sql), params],
+    })),
+    ...mockTransactionBoundary.mock.calls.map(([marker], i) => ({
+      order: mockTransactionBoundary.mock.invocationCallOrder[i],
+      entry: marker,
+    })),
+  ]
+    .sort((a, b) => a.order - b.order)
+    .map(({ entry }) => entry);
 
 describe('PostgreSQL - Users', async () => {
   const {
@@ -181,24 +205,35 @@ describe('PostgreSQL - Users', async () => {
   });
 
   describe('grant cleanup on delete', () => {
-    it('removes the user from repo_users and deletes the row in one transaction', async () => {
+    it('removes the user from repo_users and deletes the row in one transaction, then sweeps again after commit', async () => {
       mockQuery
         .mockResolvedValueOnce({ rowCount: 2, rows: [{ repo_id: 'r1' }, { repo_id: 'r1' }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ repo_id: 'r2' }] })
         .mockResolvedValue({ rowCount: 1, rows: [] });
 
       await deleteUser('Alice');
 
-      const statements = mockQuery.mock.calls.map(([sql, params]) => [
-        (sql as string).replace(/\s+/g, ' ').trim(),
-        params,
-      ]);
-      expect(statements).toEqual([
-        ['DELETE FROM repo_users WHERE username = $1 RETURNING repo_id', ['alice']],
+      const sweep = ['DELETE FROM repo_users WHERE username = $1 RETURNING repo_id', ['alice']];
+      expect(timeline()).toEqual([
+        'BEGIN',
+        sweep,
         [
           'UPDATE repos SET last_modified = $2 WHERE _id = ANY($1::uuid[])',
           [['r1'], expect.any(String)],
         ],
         ['DELETE FROM users WHERE username = $1', ['alice']],
+        'COMMIT',
+        // A separate transaction after the delete commits removes a grant that
+        // was committed concurrently and so was invisible to the first sweep.
+        'BEGIN',
+        sweep,
+        [
+          'UPDATE repos SET last_modified = $2 WHERE _id = ANY($1::uuid[])',
+          [['r2'], expect.any(String)],
+        ],
+        'COMMIT',
       ]);
     });
 
@@ -207,13 +242,21 @@ describe('PostgreSQL - Users', async () => {
 
       await deleteUser('nobody');
 
-      expect(mockQuery).toHaveBeenCalledTimes(2);
-      expect(mockQuery.mock.calls[1][0]).toBe('DELETE FROM users WHERE username = $1');
+      const sweep = ['DELETE FROM repo_users WHERE username = $1 RETURNING repo_id', ['nobody']];
+      expect(timeline()).toEqual([
+        'BEGIN',
+        sweep,
+        ['DELETE FROM users WHERE username = $1', ['nobody']],
+        'COMMIT',
+        'BEGIN',
+        sweep,
+        'COMMIT',
+      ]);
     });
   });
 
   describe('grant move on rename', () => {
-    it('renames the user and moves their grants in one transaction', async () => {
+    it('renames the user and moves their grants in one transaction, then again after commit', async () => {
       mockQuery
         .mockResolvedValueOnce({ rowCount: 1, rows: [{ username: 'alice' }] })
         .mockResolvedValueOnce({ rowCount: 1, rows: [] })
@@ -236,7 +279,24 @@ describe('PostgreSQL - Users', async () => {
       expect(sql[3]).toBe('DELETE FROM repo_users WHERE username = $1 RETURNING repo_id');
       expect(mockQuery.mock.calls[3][1]).toEqual(['alice']);
       expect(sql[4]).toBe('UPDATE repos SET last_modified = $2 WHERE _id = ANY($1::uuid[])');
-      expect(mockQuery).toHaveBeenCalledTimes(5);
+      expect(mockQuery).toHaveBeenCalledTimes(7);
+      // After the rename commits, a second transaction moves any old-name grant
+      // that was committed concurrently.
+      const move = [sql[2], ['alice', 'alicia']];
+      const removeOld = [sql[3], ['alice']];
+      expect(timeline()).toEqual([
+        'BEGIN',
+        [sql[0], ['u1']],
+        [sql[1], ['alicia', 'u1']],
+        move,
+        removeOld,
+        [sql[4], [['r1'], expect.any(String)]],
+        'COMMIT',
+        'BEGIN',
+        move,
+        removeOld,
+        'COMMIT',
+      ]);
     });
 
     it('leaves repo grants alone when the username is unchanged', async () => {
@@ -248,6 +308,7 @@ describe('PostgreSQL - Users', async () => {
 
       expect(mockQuery).toHaveBeenCalledTimes(2);
       expect(mockQuery.mock.calls[1][0]).toContain('UPDATE users SET');
+      expect(mockTransactionBoundary.mock.calls).toEqual([['BEGIN'], ['COMMIT']]);
     });
   });
 

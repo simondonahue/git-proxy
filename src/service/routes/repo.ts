@@ -75,14 +75,12 @@ function repo(proxy: Proxy) {
 
     const _id = req.params.id;
     const username = req.body.username.toLowerCase();
-    const user = await db.findUser(username);
 
-    if (!user) {
+    if (!(await db.addRepoRoleForExistingUser(_id, username, 'canPush'))) {
       res.status(400).send({ error: 'User does not exist' });
       return;
     }
 
-    await db.addUserCanPush(_id, username);
     res.send({ message: 'created' });
   });
 
@@ -96,14 +94,12 @@ function repo(proxy: Proxy) {
 
     const _id = req.params.id;
     const username = req.body.username;
-    const user = await db.findUser(username);
 
-    if (!user) {
+    if (!(await db.addRepoRoleForExistingUser(_id, username, 'canAuthorise'))) {
       res.status(400).send({ error: 'User does not exist' });
       return;
     }
 
-    await db.addUserCanAuthorise(_id, username);
     res.send({ message: 'created' });
   });
 
